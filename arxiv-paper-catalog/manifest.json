@@ -4,7 +4,7 @@
   "name": "全学科经典与前沿论文库",
   "tagline": "每日 AI 热榜、120+ 篇必读经典与 14 大行业高被引论文，支持中英文检索与一键导入 PDF。",
   "description": "社区独立插件（非官方）：集成 HuggingFace 每日热门 AI 论文、2025 AI 必读经典合集、OpenAlex 14 大行业高被引开放论文与 arXiv 实时学科分类，支持中英文关键词搜索并一键下载 PDF 到 Sip 书架。",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "林砚舟 (linyan-dev)",
   "license": "MIT",
   "homepage": "https://github.com/joeseesun/linyan-sip-plugins",

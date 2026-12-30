@@ -1,17 +1,25 @@
 // Community sip-plugin/v2 catalog browser: Multi-industry classic & frontier papers library.
 // Author: 林砚舟 (linyan-dev) · MIT License
-// Sources: HuggingFace Daily Papers + AI_Papers_2025 (122 curated classics) + OpenAlex (14 industries & global OA search) + arXiv + Google Translate free endpoint.
-// Runs inside Sip's isolated Boa JS sandbox. Zero secrets, read-only public APIs.
+// v1.2.0: CDN pre-translated snapshots (DeepSeek + Google fallback) + tiered sip.kv cache + stale fallback.
+// Search remains 100% live. Runs inside Sip's isolated Boa JS sandbox.
 
-var USER_AGENT = "Sip-Paper-Catalog/1.0 (+https://github.com/joeseesun/linyan-sip-plugins)";
+var USER_AGENT = "Sip-Paper-Catalog/1.2 (+https://github.com/joeseesun/linyan-sip-plugins)";
 var HF_DAILY_API = "https://huggingface.co/api/daily_papers";
 var ARXIV_API = "https://export.arxiv.org/api/query";
 var OPENALEX_API = "https://api.openalex.org/works";
 var CURATED_BASE_URL = "https://raw.githubusercontent.com/joeseesun/AI_Papers_2025/main/";
 var CURATED_README_URL = CURATED_BASE_URL + "README.md";
 var GOOGLE_TX_API = "https://translate.googleapis.com/translate_a/single";
-var CURATED_CACHE_KEY = "curated_ai_2025_v1";
-var CURATED_CACHE_TTL_SEC = 3600;
+
+var SNAPSHOT_CDN_BASE = "https://cdn.jsdelivr.net/gh/joeseesun/linyan-sip-plugins@snapshots/papers/";
+var SNAPSHOT_RAW_BASE = "https://raw.githubusercontent.com/joeseesun/linyan-sip-plugins/snapshots/papers/";
+
+var CURATED_CACHE_KEY = "papers_v12_curated";
+var HF_DAILY_CACHE_KEY = "papers_v12_hf_daily";
+var TTL_CURATED_SEC = 7 * 86400;
+var TTL_OA_FIELD_SEC = 7 * 86400;
+var TTL_HF_DAILY_SEC = 4 * 3600;
+var TTL_ARXIV_CAT_SEC = 6 * 3600;
 
 var OPENALEX_FIELDS = [
   { id: "17", name: "计算机科学与 AI", desc: "大模型、视觉、系统与软件工程高被引开放论文", query: "artificial intelligence machine learning" },
@@ -155,9 +163,7 @@ function reconstructAbstract(inv, maxWords, maxChars) {
     if (!Array.isArray(posArr)) continue;
     for (var j = 0; j < posArr.length; j++) {
       var pos = posArr[j];
-      if (pos >= 0 && pos < limitWords) {
-        words[pos] = word;
-      }
+      if (pos >= 0 && pos < limitWords) words[pos] = word;
     }
   }
   var joined = [];
@@ -167,7 +173,79 @@ function reconstructAbstract(inv, maxWords, maxChars) {
   return cleanSingleLine(joined.join(" "), limitChars);
 }
 
-// ---- Free Google Translate helpers (graceful fallback on any failure) ----
+// ---- KV Cache + Snapshot Helpers ----
+
+function readKvJson(key) {
+  try {
+    if (sip.kv && typeof sip.kv.get === "function") {
+      var raw = sip.kv.get(key);
+      if (raw) return JSON.parse(raw);
+    }
+  } catch (_e) { /* ignore cache read errors */ }
+  return null;
+}
+
+function writeKvJson(key, value) {
+  try {
+    if (sip.kv && typeof sip.kv.set === "function") {
+      sip.kv.set(key, JSON.stringify(value));
+    }
+  } catch (_e) { /* ignore cache write errors */ }
+}
+
+function fetchSnapshotJson(fileName, isValidData) {
+  var urls = [SNAPSHOT_CDN_BASE + fileName, SNAPSHOT_RAW_BASE + fileName];
+  for (var i = 0; i < urls.length; i++) {
+    try {
+      var res = sip.http.fetch({
+        url: urls[i],
+        method: "GET",
+        headers: { Accept: "application/json", "User-Agent": USER_AGENT }
+      });
+      if (!res || !res.ok || !res.body) continue;
+      var parsed = JSON.parse(res.body);
+      if (isValidData(parsed)) {
+        return parsed;
+      }
+    } catch (_e) { /* try next mirror */ }
+  }
+  return null;
+}
+
+function loadWithCacheAndSnapshot(cacheKey, ttlSec, snapshotFile, isValidData, liveLoaderFn, forceRefresh) {
+  var nowSec = Math.floor(Date.now() / 1000);
+  var stale = readKvJson(cacheKey);
+  var staleData = (stale && stale.data && isValidData(stale.data)) ? stale.data : null;
+
+  if (!forceRefresh && staleData && stale.ts && (nowSec - stale.ts < ttlSec)) {
+    return staleData;
+  }
+
+  var snap = fetchSnapshotJson(snapshotFile, isValidData);
+  if (snap) {
+    writeKvJson(cacheKey, { ts: nowSec, source: "snapshot", data: snap });
+    return snap;
+  }
+
+  try {
+    var liveData = liveLoaderFn();
+    if (liveData && isValidData(liveData)) {
+      writeKvJson(cacheKey, { ts: nowSec, source: "live", data: liveData });
+      return liveData;
+    }
+  } catch (err) {
+    if (staleData) {
+      sip.log.info("Serving stale cache for " + cacheKey + " after live error");
+      return staleData;
+    }
+    throw err;
+  }
+
+  if (staleData) return staleData;
+  return null;
+}
+
+// ---- Free Google Translate helpers (fallback for live search / uncached routes) ----
 
 function translateChunk(lines, sl, tl) {
   if (!lines || lines.length === 0) return lines;
@@ -227,9 +305,7 @@ function translateLinesToZh(lines) {
       out[i] = s;
       continue;
     }
-    if (batchChars + s.length > 900 && batch.length > 0) {
-      flush();
-    }
+    if (batchChars + s.length > 900 && batch.length > 0) flush();
     batch.push(s);
     batchIdx.push(i);
     batchChars += s.length + 1;
@@ -283,9 +359,7 @@ function buildRichPaperItem(p, displayName, enTitle, zi) {
 }
 
 function enrichPapersWithZh(papers, settings) {
-  if (!papers || papers.length === 0) {
-    return papers;
-  }
+  if (!papers || papers.length === 0) return [];
   if (!shouldTranslate(settings)) {
     return papers.map(function (p) {
       var et = String(p.enTitle || p.name || "").trim();
@@ -310,18 +384,73 @@ function enrichPapersWithZh(papers, settings) {
   });
 }
 
+function renderCachedPapers(rawPapers, settings) {
+  var limit = getMaxResults(settings);
+  var sliced = Array.isArray(rawPapers) ? rawPapers.slice(0, limit) : [];
+  if (sliced.length === 0) return [];
+
+  if (!shouldTranslate(settings)) {
+    return sliced.map(function (p) {
+      var et = String(p.enTitle || p.name || "").trim();
+      return buildRichPaperItem(p, et, et, p.enIntro || "");
+    });
+  }
+
+  var hasAllPretranslated = true;
+  for (var i = 0; i < sliced.length; i++) {
+    var item = sliced[i] || {};
+    var et = String(item.enTitle || "").trim();
+    if (!item.zhTitle && !hasCjk(et)) {
+      hasAllPretranslated = false;
+      break;
+    }
+  }
+  if (hasAllPretranslated) {
+    return sliced.map(function (p) {
+      var et = String(p.enTitle || p.name || "").trim();
+      var zt = String(p.zhTitle || "").trim();
+      var displayName = (zt && zt !== et && hasCjk(zt)) ? zt : et;
+      var zi = String(p.zhIntro || p.enIntro || "").trim();
+      return buildRichPaperItem(p, displayName, et, zi);
+    });
+  }
+
+  // Partial pre-translation: translate only missing rows on demand
+  var missing = [];
+  var missingIdx = [];
+  for (var j = 0; j < sliced.length; j++) {
+    var cand = sliced[j] || {};
+    if (!cand.zhTitle && !hasCjk(cand.enTitle || "")) {
+      missing.push(cand);
+      missingIdx.push(j);
+    }
+  }
+  var translated = missing.length > 0 ? enrichPapersWithZh(missing, settings) : [];
+  var txByIdx = {};
+  for (var k = 0; k < missingIdx.length; k++) {
+    txByIdx[missingIdx[k]] = translated[k];
+  }
+  return sliced.map(function (p, idx) {
+    if (txByIdx[idx]) return txByIdx[idx];
+    var et = String(p.enTitle || p.name || "").trim();
+    var zt = String(p.zhTitle || "").trim();
+    var displayName = (zt && zt !== et && hasCjk(zt)) ? zt : et;
+    var zi = String(p.zhIntro || p.enIntro || "").trim();
+    return buildRichPaperItem(p, displayName, et, zi);
+  });
+}
+
 // ---- Engine 1: HuggingFace Daily Papers ----
 
-function fetchHuggingFaceDaily(settings) {
-  var limit = getMaxResults(settings);
+function fetchHuggingFaceDailyRaw() {
   var res = sip.http.fetch({
-    url: HF_DAILY_API + "?limit=" + limit,
+    url: HF_DAILY_API + "?limit=30",
     method: "GET",
     headers: { Accept: "application/json", "User-Agent": USER_AGENT }
   });
   if (!res.ok) throw new Error("HuggingFace Daily Papers 请求失败（HTTP " + res.status + "）");
   var list = JSON.parse(res.body || "[]");
-  if (!Array.isArray(list)) return [];
+  if (!Array.isArray(list)) return { papers: [] };
   var papers = [];
   for (var i = 0; i < list.length; i++) {
     var row = list[i] || {};
@@ -361,7 +490,23 @@ function fetchHuggingFaceDaily(settings) {
       size: sizeParts.join(" · ")
     });
   }
-  return enrichPapersWithZh(papers, settings);
+  return { papers: papers };
+}
+
+function isPaperListValid(d) {
+  return Boolean(d && Array.isArray(d.papers) && d.papers.length > 0);
+}
+
+function loadHuggingFaceDaily(settings, forceRefresh) {
+  var data = loadWithCacheAndSnapshot(
+    HF_DAILY_CACHE_KEY,
+    TTL_HF_DAILY_SEC,
+    "hf-daily.json",
+    isPaperListValid,
+    fetchHuggingFaceDailyRaw,
+    forceRefresh
+  );
+  return renderCachedPapers(data ? data.papers : [], settings);
 }
 
 // ---- Engine 2: Curated 122 AI Classic Papers (AI_Papers_2025) ----
@@ -432,36 +577,27 @@ function parseCuratedMarkdown(md) {
   return { sections: sections, papers: papers };
 }
 
-function loadCuratedIndex() {
-  var nowSec = Math.floor(Date.now() / 1000);
-  try {
-    if (sip.kv && typeof sip.kv.get === "function") {
-      var cached = sip.kv.get(CURATED_CACHE_KEY);
-      if (cached) {
-        var obj = JSON.parse(cached);
-        if (obj && obj.ts && (nowSec - obj.ts < CURATED_CACHE_TTL_SEC) && Array.isArray(obj.papers) && obj.papers.length > 0) {
-          return obj;
-        }
-      }
-    }
-  } catch (_e) { /* ignore cache read error */ }
+function isCuratedValid(d) {
+  return Boolean(d && Array.isArray(d.papers) && d.papers.length > 0 && Array.isArray(d.sections));
+}
 
-  var res = sip.http.fetch({
-    url: CURATED_README_URL,
-    method: "GET",
-    headers: { Accept: "text/plain", "User-Agent": USER_AGENT }
-  });
-  if (!res.ok) {
-    throw new Error("读取 2025 AI 经典合集失败（HTTP " + res.status + "）");
-  }
-  var parsed = parseCuratedMarkdown(res.body || "");
-  parsed.ts = nowSec;
-  try {
-    if (sip.kv && typeof sip.kv.set === "function") {
-      sip.kv.set(CURATED_CACHE_KEY, JSON.stringify(parsed));
-    }
-  } catch (_e) { /* ignore cache write error */ }
-  return parsed;
+function loadCuratedIndex(forceRefresh) {
+  return loadWithCacheAndSnapshot(
+    CURATED_CACHE_KEY,
+    TTL_CURATED_SEC,
+    "curated.json",
+    isCuratedValid,
+    function () {
+      var res = sip.http.fetch({
+        url: CURATED_README_URL,
+        method: "GET",
+        headers: { Accept: "text/plain", "User-Agent": USER_AGENT }
+      });
+      if (!res.ok) throw new Error("读取 2025 AI 经典合集失败（HTTP " + res.status + "）");
+      return parseCuratedMarkdown(res.body || "");
+    },
+    forceRefresh
+  );
 }
 
 function curatedPaperToItem(p) {
@@ -493,7 +629,7 @@ function curatedPaperToItem(p) {
 
 // ---- Engine 3: OpenAlex 14 Industries & Cross-Discipline OA Search ----
 
-function fetchOpenAlexWorks(params, settings) {
+function fetchOpenAlexRaw(params, limit) {
   var url = OPENALEX_API + "?" + params;
   var res = sip.http.fetch({
     url: url,
@@ -503,9 +639,9 @@ function fetchOpenAlexWorks(params, settings) {
   if (!res.ok) throw new Error("OpenAlex 学术源请求失败（HTTP " + res.status + "）");
   var data = JSON.parse(res.body || "{}");
   var works = Array.isArray(data.results) ? data.results : [];
-  var limit = getMaxResults(settings);
+  var cap = limit || 30;
   var papers = [];
-  for (var i = 0; i < works.length && papers.length < limit; i++) {
+  for (var i = 0; i < works.length && papers.length < cap; i++) {
     var w = works[i] || {};
     var loc = w.best_oa_location || {};
     var pdfUrl = String(loc.pdf_url || "").trim();
@@ -545,13 +681,27 @@ function fetchOpenAlexWorks(params, settings) {
       size: meta.join(" · ")
     });
   }
-  return enrichPapersWithZh(papers, settings);
+  return papers;
 }
 
-function fetchOpenAlexField(fieldId, settings) {
-  var params = "filter=" + encodeURIComponent("open_access.is_oa:true,primary_topic.field.id:fields/" + fieldId) +
-    "&sort=cited_by_count:desc&per-page=40&select=id,display_name,publication_year,cited_by_count,authorships,best_oa_location,abstract_inverted_index";
-  return fetchOpenAlexWorks(params, settings);
+function fetchOpenAlexWorks(params, settings) {
+  return enrichPapersWithZh(fetchOpenAlexRaw(params, getMaxResults(settings)), settings);
+}
+
+function loadOpenAlexField(fieldId, settings, forceRefresh) {
+  var data = loadWithCacheAndSnapshot(
+    "papers_v12_oa_" + fieldId,
+    TTL_OA_FIELD_SEC,
+    "oa-field-" + fieldId + ".json",
+    isPaperListValid,
+    function () {
+      var params = "filter=" + encodeURIComponent("open_access.is_oa:true,primary_topic.field.id:fields/" + fieldId) +
+        "&sort=cited_by_count:desc&per-page=45&select=id,display_name,publication_year,cited_by_count,authorships,best_oa_location,abstract_inverted_index";
+      return { papers: fetchOpenAlexRaw(params, 30) };
+    },
+    forceRefresh
+  );
+  return renderCachedPapers(data ? data.papers : [], settings);
 }
 
 // ---- Engine 4: arXiv Live Categories (with automatic OpenAlex fallback on 429) ----
@@ -600,10 +750,9 @@ function buildArxivCatQuery(catId) {
   return "cat:" + catId;
 }
 
-function fetchArxivCategory(catId, settings) {
-  var limit = getMaxResults(settings);
+function fetchArxivCategoryRaw(catId) {
   var url = ARXIV_API + "?search_query=" + encodeURIComponent(buildArxivCatQuery(catId)) +
-    "&start=0&max_results=" + limit + "&sortBy=submittedDate&sortOrder=descending";
+    "&start=0&max_results=30&sortBy=submittedDate&sortOrder=descending";
   try {
     var res = sip.http.fetch({
       url: url,
@@ -612,7 +761,7 @@ function fetchArxivCategory(catId, settings) {
     });
     if (res.ok) {
       var parsed = parseArxivAtom(res.body || "");
-      if (parsed.length > 0) return enrichPapersWithZh(parsed, settings);
+      if (parsed.length > 0) return { papers: parsed };
     }
   } catch (_e) { /* fall through to OpenAlex fallback */ }
 
@@ -627,21 +776,57 @@ function fetchArxivCategory(catId, settings) {
   var enQuery = translateQueryToEn(fallbackQuery);
   var oaParams = "search=" + encodeURIComponent(enQuery) +
     "&filter=" + encodeURIComponent("open_access.is_oa:true") +
-    "&sort=publication_date:desc&per-page=35&select=id,display_name,publication_year,cited_by_count,authorships,best_oa_location,abstract_inverted_index";
-  return fetchOpenAlexWorks(oaParams, settings);
+    "&sort=publication_date:desc&per-page=40&select=id,display_name,publication_year,cited_by_count,authorships,best_oa_location,abstract_inverted_index";
+  return { papers: fetchOpenAlexRaw(oaParams, 30) };
+}
+
+function loadArxivCategory(catId, settings, forceRefresh) {
+  var data = loadWithCacheAndSnapshot(
+    "papers_v12_arxiv_" + catId,
+    TTL_ARXIV_CAT_SEC,
+    "arxiv-" + catId + ".json",
+    isPaperListValid,
+    function () { return fetchArxivCategoryRaw(catId); },
+    forceRefresh
+  );
+  return renderCachedPapers(data ? data.papers : [], settings);
+}
+
+// ---- Path parsing ----
+
+function parseListPath(input) {
+  var raw = String((input && input.path) || "/").trim() || "/";
+  var forceRefresh = Boolean(input && input.force === true);
+  var qIdx = raw.indexOf("?");
+  if (qIdx !== -1) {
+    var qs = raw.slice(qIdx + 1);
+    raw = raw.slice(0, qIdx).trim() || "/";
+    if (/(^|&)refresh=1(&|$)/.test(qs)) {
+      forceRefresh = true;
+    }
+  }
+  return { path: raw, forceRefresh: forceRefresh };
 }
 
 // ---- Plugin Entrypoints ----
 
 function testConnection(ctx) {
   var settings = (ctx && ctx.settings) || {};
+  var meta = fetchSnapshotJson("meta.json", function (d) { return Boolean(d && d.generatedAt); });
+  if (meta) {
+    var curatedCount = (meta.counts && meta.counts.curated) || 122;
+    return {
+      ok: true,
+      message: "快照 CDN 已就绪 · " + curatedCount + " 篇 AI 经典 + 14 行业开放源 + 今日热榜（更新于 " + String(meta.generatedAt).slice(0, 10) + "）"
+    };
+  }
   var hfRes = sip.http.fetch({
     url: HF_DAILY_API + "?limit=1",
     method: "GET",
     headers: { Accept: "application/json", "User-Agent": USER_AGENT }
   });
   if (!hfRes.ok) throw new Error("HuggingFace 论文源不可达（HTTP " + hfRes.status + "）");
-  var curated = loadCuratedIndex();
+  var curated = loadCuratedIndex(false);
   var oaRes = sip.http.fetch({
     url: OPENALEX_API + "?filter=open_access.is_oa:true&per-page=1&select=id",
     method: "GET",
@@ -672,7 +857,9 @@ function findById(list, id) {
 
 function catalogList(ctx, input) {
   var settings = (ctx && ctx.settings) || {};
-  var rawPath = String((input && input.path) || "/").trim() || "/";
+  var parsedPath = parseListPath(input);
+  var rawPath = parsedPath.path;
+  var forceRefresh = parsedPath.forceRefresh;
   var rootCrumb = { label: "全学科经典与前沿论文库", path: "/" };
 
   if (rawPath === "/") {
@@ -702,13 +889,13 @@ function catalogList(ctx, input) {
       title: "今日前沿 · HuggingFace AI 论文热榜",
       subtitle: "按社区实时热度精选的每日最新 AI 论文。",
       breadcrumbs: [rootCrumb, { label: "今日前沿", path: "hf:daily" }],
-      items: fetchHuggingFaceDaily(settings),
+      items: loadHuggingFaceDaily(settings, forceRefresh),
       hasMore: false
     };
   }
 
   if (rawPath === "curated:five-star") {
-    var c1 = loadCuratedIndex();
+    var c1 = loadCuratedIndex(forceRefresh);
     var five = c1.papers.filter(function (p) { return p.stars >= 5; }).map(curatedPaperToItem);
     return {
       path: rawPath,
@@ -721,7 +908,7 @@ function catalogList(ctx, input) {
   }
 
   if (rawPath === "curated:sections") {
-    var c2 = loadCuratedIndex();
+    var c2 = loadCuratedIndex(forceRefresh);
     var secItems = c2.sections.map(function (s) {
       return {
         id: "curated:sec:" + s.id,
@@ -746,7 +933,7 @@ function catalogList(ctx, input) {
 
   if (rawPath.indexOf("curated:sec:") === 0) {
     var secId = rawPath.slice("curated:sec:".length);
-    var c3 = loadCuratedIndex();
+    var c3 = loadCuratedIndex(forceRefresh);
     var secObj = findById(c3.sections, secId);
     var secLabel = secObj ? secObj.title : ("专题 " + secId);
     var list = c3.papers.filter(function (p) { return String(p.sectionId) === String(secId); }).map(curatedPaperToItem);
@@ -797,7 +984,7 @@ function catalogList(ctx, input) {
         { label: "各行业经典", path: "oa:fields" },
         { label: fLabel, path: rawPath }
       ],
-      items: fetchOpenAlexField(fid, settings),
+      items: loadOpenAlexField(fid, settings, forceRefresh),
       hasMore: false
     };
   }
@@ -835,7 +1022,7 @@ function catalogList(ctx, input) {
         { label: "arXiv 学科", path: "arxiv:cats" },
         { label: cLabel, path: rawPath }
       ],
-      items: fetchArxivCategory(catId, settings),
+      items: loadArxivCategory(catId, settings, forceRefresh),
       hasMore: false
     };
   }
@@ -881,11 +1068,11 @@ function catalogSearch(ctx, input) {
     };
   }
 
-  // 2. Match curated 122 AI classic papers (supports both Chinese and English!)
+  // 2. Match curated 122 AI classic papers (from local cache, instant)
   var results = [];
   var qLower = query.toLowerCase();
   try {
-    var curated = loadCuratedIndex();
+    var curated = loadCuratedIndex(false);
     var curatedHits = curated.papers.filter(function (p) {
       var hay = (p.title + " " + p.intro + " " + p.reason + " " + p.series + " " + p.sectionName).toLowerCase();
       return hay.indexOf(qLower) !== -1;
@@ -895,7 +1082,7 @@ function catalogSearch(ctx, input) {
     }
   } catch (_e) { /* non-fatal */ }
 
-  // 3. Cross-industry OpenAlex open-access PDF search (auto-translates Chinese keywords to English!)
+  // 3. Cross-industry OpenAlex open-access PDF search (100% live)
   var searchEn = translateQueryToEn(query);
   var oaParams = "search=" + encodeURIComponent(searchEn) +
     "&filter=" + encodeURIComponent("open_access.is_oa:true") +
