@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "id": "raindrop-bookmarks-importer",
+  "name": "Raindrop 书签与划线导入器",
+  "tagline": "将你的 Raindrop.io 收藏文章与划线增量导入 Sip 订阅与知识本。",
+  "description": "社区独立开发（林砚舟 / linyan-dev）：使用你自己在 Raindrop.io 后台创建的个人 Test Token，增量拉取指定集合中的网页书签、摘要、标签及已有划线批注，自动幂等去重写入 Sip 的订阅流与知识本。所有凭据仅保存在本机。",
+  "version": "1.0.0",
+  "author": "林砚舟 (linyan-dev)",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/linyan-sip-plugins/tree/main/raindrop-bookmarks-importer",
+  "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+  "category": "import",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["importer"],
+  "exportTargets": [],
+  "mobileCompatible": true,
+  "tags": ["raindrop", "bookmarks", "highlights", "import", "read-later"],
+  "permissions": {
+    "domains": ["api.raindrop.io"],
+    "localNetwork": false,
+    "fs": "none",
+    "secrets": ["raindropToken"],
+    "dataScopes": []
+  },
+  "settingsSchema": [
+    {
+      "key": "raindropToken",
+      "label": "Raindrop Test Token",
+      "description": "在 Raindrop.io 设置 → Integrations → Create new app 中生成个人 Test Token，仅保存在本机。",
+      "kind": "secret",
+      "required": true,
+      "placeholder": "粘贴你的 Raindrop API Token"
+    },
+    {
+      "key": "collectionId",
+      "label": "集合 ID（可选）",
+      "description": "0 表示全部收藏，-1 表示未分类（Unsorted），也可填指定集合数字 ID。",
+      "kind": "string",
+      "default": "0",
+      "placeholder": "0"
+    },
+    {
+      "key": "perPage",
+      "label": "每次导入条数",
+      "description": "建议 10–50 条，默认 25 条。",
+      "kind": "number",
+      "default": 25,
+      "placeholder": "25"
+    }
+  ]
+}

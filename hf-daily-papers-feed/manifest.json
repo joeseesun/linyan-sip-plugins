@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "id": "hf-daily-papers-feed",
+  "name": "Hugging Face 每日论文",
+  "tagline": "零配置拉取 Hugging Face Daily Papers 到 Sip 订阅流，含摘要、热度与 arXiv PDF 直链。",
+  "description": "社区独立开发（林砚舟 / linyan-dev）：调用 Hugging Face 官方公开 Daily Papers API，将每日热门 AI 论文自动转为干净可阅读的 Sip 文章订阅源，天然支持双语精读、朗读与小歪伴读。无需 Token，仅访问 huggingface.co。",
+  "version": "1.0.0",
+  "author": "林砚舟 (linyan-dev)",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/linyan-sip-plugins/tree/main/hf-daily-papers-feed",
+  "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+  "category": "feed",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["feed"],
+  "exportTargets": [],
+  "mobileCompatible": true,
+  "tags": ["huggingface", "papers", "ai", "arxiv", "feed", "daily"],
+  "permissions": {
+    "domains": ["huggingface.co"],
+    "localNetwork": false,
+    "fs": "none",
+    "secrets": [],
+    "dataScopes": []
+  },
+  "settingsSchema": [
+    {
+      "key": "limit",
+      "label": "每次拉取数量",
+      "description": "建议 10–30 篇，默认 20 篇。",
+      "kind": "number",
+      "default": 20,
+      "placeholder": "20"
+    },
+    {
+      "key": "minUpvotes",
+      "label": "最低点赞数过滤（可选）",
+      "description": "只收录点赞数不少于该值的论文，0 表示不过滤。",
+      "kind": "number",
+      "default": 0,
+      "placeholder": "0"
+    }
+  ]
+}
