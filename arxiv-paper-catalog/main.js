@@ -143,8 +143,10 @@ function shouldTranslate(settings) {
   return !settings || settings.bilingualTitles !== false;
 }
 
-function reconstructAbstract(inv) {
+function reconstructAbstract(inv, maxWords, maxChars) {
   if (!inv || typeof inv !== "object") return "";
+  var limitWords = maxWords || 180;
+  var limitChars = maxChars || 950;
   var words = [];
   var keys = Object.keys(inv);
   for (var i = 0; i < keys.length; i++) {
@@ -153,7 +155,7 @@ function reconstructAbstract(inv) {
     if (!Array.isArray(posArr)) continue;
     for (var j = 0; j < posArr.length; j++) {
       var pos = posArr[j];
-      if (pos >= 0 && pos < 60) {
+      if (pos >= 0 && pos < limitWords) {
         words[pos] = word;
       }
     }
@@ -162,7 +164,7 @@ function reconstructAbstract(inv) {
   for (var k = 0; k < words.length; k++) {
     if (words[k]) joined.push(words[k]);
   }
-  return firstSentence(joined.join(" "), 150);
+  return cleanSingleLine(joined.join(" "), limitChars);
 }
 
 // ---- Free Google Translate helpers (graceful fallback on any failure) ----
@@ -246,9 +248,49 @@ function translateQueryToEn(query) {
   }
 }
 
+function buildRichPaperItem(p, displayName, enTitle, zi) {
+  var subtitle = "";
+  if (displayName !== enTitle && enTitle) {
+    subtitle = enTitle;
+  } else if (zi && zi !== p.enSummary) {
+    subtitle = zi;
+  }
+  var summary = "";
+  if (zi && p.enSummary && zi !== p.enSummary) {
+    summary = zi + "\n\n" + p.enSummary;
+  } else {
+    summary = p.enSummary || zi || "";
+  }
+  var meta = Array.isArray(p.meta) ? p.meta.slice() : [];
+  return {
+    id: p.id,
+    name: displayName,
+    subtitle: subtitle,
+    summary: summary,
+    badge: p.badge || "",
+    tags: Array.isArray(p.tags) ? p.tags : [],
+    publishedAt: p.publishedAt || "",
+    stats: p.stats || "",
+    webUrl: p.webUrl || "",
+    meta: meta,
+    isFolder: false,
+    path: p.path,
+    format: "pdf",
+    author: p.authorsText || "",
+    size: p.size || "",
+    supported: true
+  };
+}
+
 function enrichPapersWithZh(papers, settings) {
-  if (!papers || papers.length === 0 || !shouldTranslate(settings)) {
+  if (!papers || papers.length === 0) {
     return papers;
+  }
+  if (!shouldTranslate(settings)) {
+    return papers.map(function (p) {
+      var et = String(p.enTitle || p.name || "").trim();
+      return buildRichPaperItem(p, et, et, p.enIntro || "");
+    });
   }
   var titles = [];
   var intros = [];
@@ -262,21 +304,9 @@ function enrichPapersWithZh(papers, settings) {
   return papers.map(function (p, idx) {
     var zt = String(zhTitles[idx] || "").trim();
     var et = String(p.enTitle || p.name || "").trim();
-    var displayName = (zt && zt !== et && hasCjk(zt)) ? (zt + " | " + et) : et;
+    var displayName = (zt && zt !== et && hasCjk(zt)) ? zt : et;
     var zi = String(zhIntros[idx] || p.enIntro || "").trim();
-    var authorParts = [];
-    if (zi) authorParts.push(zi);
-    if (p.authorsText) authorParts.push(p.authorsText);
-    return {
-      id: p.id,
-      name: displayName,
-      isFolder: false,
-      path: p.path,
-      format: "pdf",
-      author: authorParts.join(" · "),
-      size: p.size,
-      supported: true
-    };
+    return buildRichPaperItem(p, displayName, et, zi);
   });
 }
 
@@ -306,6 +336,8 @@ function fetchHuggingFaceDaily(settings) {
       }
     }
     var upvotes = Number(p.upvotes || 0);
+    var fullSummary = cleanSingleLine(p.summary || row.summary || "", 950);
+    var pubDate = String(row.publishedAt || p.publishedAt || "").slice(0, 10);
     var sizeParts = [];
     if (upvotes > 0) sizeParts.push(upvotes + " 赞");
     sizeParts.push(arxivId);
@@ -313,8 +345,19 @@ function fetchHuggingFaceDaily(settings) {
       id: "arxiv:" + arxivId,
       path: "arxiv:" + arxivId,
       enTitle: title,
-      enIntro: firstSentence(p.summary || row.summary || "", 130),
+      enIntro: firstSentence(fullSummary, 160),
+      enSummary: fullSummary,
       authorsText: authorNames.join(", "),
+      stats: upvotes > 0 ? (upvotes + " 赞") : "",
+      badge: upvotes >= 50 ? "热榜精选" : "",
+      publishedAt: pubDate,
+      tags: ["HuggingFace", "AI 前沿"],
+      webUrl: "https://huggingface.co/papers/" + arxivId,
+      meta: [
+        { label: "来源", value: "HuggingFace Daily Papers" },
+        { label: "arXiv 编号", value: arxivId },
+        { label: "PDF 直链", value: "https://arxiv.org/pdf/" + arxivId + ".pdf" }
+      ],
       size: sizeParts.join(" · ")
     });
   }
@@ -422,18 +465,28 @@ function loadCuratedIndex() {
 }
 
 function curatedPaperToItem(p) {
-  var title = "[" + p.stars + "★] " + p.title + (p.intro ? (" — " + p.intro) : "");
-  var authorParts = [];
-  if (p.reason) authorParts.push("推荐理由：" + p.reason);
-  if (p.series) authorParts.push(p.series);
+  var tags = [];
+  if (p.sectionName) tags.push(p.sectionName);
+  if (p.series) tags.push(p.series);
+  var badge = p.stars >= 5 ? "5★ 必读" : (p.stars + "★");
+  var meta = [{ label: "所属专题", value: p.sectionName || "AI 必读合集" }];
+  if (p.series) meta.push({ label: "系列脉络", value: p.series });
+  meta.push({ label: "文件", value: p.fileName });
   return {
     id: p.id,
-    name: title,
+    name: p.title,
+    subtitle: p.intro || "",
+    summary: p.intro || "",
+    reason: p.reason || "",
+    badge: badge,
+    tags: tags,
+    webUrl: "https://github.com/joeseesun/AI_Papers_2025/blob/main/" + encodeURIComponent(p.fileName),
+    meta: meta,
     isFolder: false,
     path: p.id,
     format: "pdf",
-    author: authorParts.join(" · "),
-    size: p.sectionName + " · " + p.stars + "★",
+    author: p.series || "",
+    size: p.sectionName || "",
     supported: true
   };
 }
@@ -466,17 +519,29 @@ function fetchOpenAlexWorks(params, settings) {
         if (nm) authors.push(nm);
       }
     }
-    var meta = [];
-    if (w.publication_year) meta.push(String(w.publication_year));
+    var fullAbs = reconstructAbstract(w.abstract_inverted_index, 180, 950);
     var cites = formatCites(w.cited_by_count);
+    var pubYear = w.publication_year ? String(w.publication_year) : "";
+    var meta = [];
+    if (pubYear) meta.push(pubYear);
     if (cites) meta.push(cites);
+    var metaFields = [{ label: "来源", value: "OpenAlex 开放学术库" }];
+    if (pubYear) metaFields.push({ label: "发表年份", value: pubYear });
+    if (cites) metaFields.push({ label: "引用次数", value: cites });
+    var landingUrl = String(loc.landing_page_url || pdfUrl || "").trim();
     var encoded = encodeURIComponent(pdfUrl);
     papers.push({
       id: "url-pdf:" + encoded,
       path: "url-pdf:" + encoded,
       enTitle: title,
-      enIntro: reconstructAbstract(w.abstract_inverted_index),
+      enIntro: firstSentence(fullAbs, 160),
+      enSummary: fullAbs,
       authorsText: authors.join(", "),
+      publishedAt: pubYear,
+      stats: cites,
+      tags: ["开放获取", "OpenAlex"],
+      webUrl: landingUrl.indexOf("https://") === 0 ? landingUrl : pdfUrl,
+      meta: metaFields,
       size: meta.join(" · ")
     });
   }
@@ -501,7 +566,8 @@ function parseArxivAtom(xml) {
     var title = extractTag(block, "title");
     if (!arxivId || !title || title === "Error") continue;
     var published = extractTag(block, "published").slice(0, 10);
-    var summary = firstSentence(extractTag(block, "summary"), 140);
+    var fullSummary = cleanSingleLine(extractTag(block, "summary"), 950);
+    var summary = firstSentence(fullSummary, 160);
     var authors = extractAuthorsFromXml(block);
     var meta = [];
     if (published) meta.push(published);
@@ -511,7 +577,16 @@ function parseArxivAtom(xml) {
       path: "arxiv:" + arxivId,
       enTitle: title,
       enIntro: summary,
+      enSummary: fullSummary,
       authorsText: authors.join(", "),
+      publishedAt: published,
+      tags: ["arXiv"],
+      webUrl: "https://arxiv.org/abs/" + arxivId,
+      meta: [
+        { label: "来源", value: "arXiv 预印本" },
+        { label: "arXiv 编号", value: arxivId },
+        { label: "PDF 直链", value: "https://arxiv.org/pdf/" + arxivId + ".pdf" }
+      ],
       size: meta.join(" · ")
     });
   }
@@ -588,21 +663,32 @@ function testConnection(ctx) {
   return { ok: true, message: msg };
 }
 
+function findById(list, id) {
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id) === String(id)) return list[i];
+  }
+  return null;
+}
+
 function catalogList(ctx, input) {
   var settings = (ctx && ctx.settings) || {};
   var rawPath = String((input && input.path) || "/").trim() || "/";
+  var rootCrumb = { label: "全学科经典与前沿论文库", path: "/" };
 
   if (rawPath === "/") {
     var defaultView = String(settings.defaultView || "").trim();
     if (!defaultView) {
       return {
         path: "/",
+        title: "全学科经典与前沿论文库",
+        subtitle: "汇聚每日 AI 热榜、120+ 篇必读经典与 14 大行业高被引开放论文，点击任意条目可在右侧查看完整简介并一键导入阅读。",
+        breadcrumbs: [rootCrumb],
         items: [
-          { id: "hf:daily", name: "今日前沿 · HuggingFace AI 论文热榜", isFolder: true, path: "hf:daily", author: "每天更新社区点赞最高的最新 AI 论文（自动双语）", supported: true },
-          { id: "curated:five-star", name: "必读经典 · 5 星核心 AI 论文（入门必看）", isFolder: true, path: "curated:five-star", author: "从 2025 AI 必读合集精选出的 5 星奠基之作（含中文推荐理由）", supported: true },
-          { id: "curated:sections", name: "必读合集 · 2025 AI 必读 10 大专题（120+ 篇）", isFolder: true, path: "curated:sections", author: "LLM / 推理 / RAG / Agent / 代码 / 多模态 / 语音 / 扩散 / 微调", supported: true },
-          { id: "oa:fields", name: "各行各业 · 14 大行业高被引必读经典", isFolder: true, path: "oa:fields", author: "经济金融、商管、心理学、医学、生物、物理、数学、能源等开放 PDF", supported: true },
-          { id: "arxiv:cats", name: "实时前沿 · arXiv 学科最新论文", isFolder: true, path: "arxiv:cats", author: "按 cs.AI / cs.CL / cs.LG / cs.CV / q-fin / econ / physics 等实时浏览", supported: true }
+          { id: "hf:daily", name: "今日前沿 · HuggingFace AI 论文热榜", isFolder: true, path: "hf:daily", summary: "每天更新社区点赞最高的最新 AI 论文，自动生成双语标题与中文导读。", supported: true },
+          { id: "curated:five-star", name: "必读经典 · 5 星核心 AI 论文", isFolder: true, path: "curated:five-star", summary: "从 2025 AI 必读合集精选出的 5 星奠基之作，附完整中文推荐理由与系列脉络。", supported: true },
+          { id: "curated:sections", name: "必读合集 · 2025 AI 必读 10 大专题", isFolder: true, path: "curated:sections", size: "120+ 篇", summary: "覆盖 LLM、推理、RAG、Agent、代码、多模态、语音、扩散与微调。", supported: true },
+          { id: "oa:fields", name: "各行各业 · 14 大行业高被引经典", isFolder: true, path: "oa:fields", size: "14 学科", summary: "经济金融、商管、心理学、医学、生物、物理、数学、能源等高被引开放 PDF。", supported: true },
+          { id: "arxiv:cats", name: "实时前沿 · arXiv 学科最新论文", isFolder: true, path: "arxiv:cats", size: "12 分类", summary: "按 cs.AI / cs.CL / cs.LG / cs.CV / q-fin / econ / physics 等实时浏览。", supported: true }
         ],
         hasMore: false
       };
@@ -611,13 +697,27 @@ function catalogList(ctx, input) {
   }
 
   if (rawPath === "hf:daily") {
-    return { path: rawPath, items: fetchHuggingFaceDaily(settings), hasMore: false };
+    return {
+      path: rawPath,
+      title: "今日前沿 · HuggingFace AI 论文热榜",
+      subtitle: "按社区实时热度精选的每日最新 AI 论文。",
+      breadcrumbs: [rootCrumb, { label: "今日前沿", path: "hf:daily" }],
+      items: fetchHuggingFaceDaily(settings),
+      hasMore: false
+    };
   }
 
   if (rawPath === "curated:five-star") {
     var c1 = loadCuratedIndex();
     var five = c1.papers.filter(function (p) { return p.stars >= 5; }).map(curatedPaperToItem);
-    return { path: rawPath, items: five, hasMore: false };
+    return {
+      path: rawPath,
+      title: "必读经典 · 5 星核心 AI 论文",
+      subtitle: "奠定现代大模型与 AI 工程范式的必读奠基之作。",
+      breadcrumbs: [rootCrumb, { label: "5 星核心必读", path: "curated:five-star" }],
+      items: five,
+      hasMore: false
+    };
   }
 
   if (rawPath === "curated:sections") {
@@ -628,31 +728,55 @@ function catalogList(ctx, input) {
         name: s.id + ". " + s.title,
         isFolder: true,
         path: "curated:sec:" + s.id,
-        author: s.fullTitle,
+        summary: s.fullTitle,
         size: s.count + " 篇",
+        itemCount: s.count,
         supported: true
       };
     });
-    return { path: rawPath, items: secItems, hasMore: false };
+    return {
+      path: rawPath,
+      title: "必读合集 · 2025 AI 必读 10 大专题",
+      subtitle: "按研究方向整理的系统化阅读清单，共收录 " + c2.papers.length + " 篇经典论文。",
+      breadcrumbs: [rootCrumb, { label: "必读合集专题", path: "curated:sections" }],
+      items: secItems,
+      hasMore: false
+    };
   }
 
   if (rawPath.indexOf("curated:sec:") === 0) {
     var secId = rawPath.slice("curated:sec:".length);
     var c3 = loadCuratedIndex();
+    var secObj = findById(c3.sections, secId);
+    var secLabel = secObj ? secObj.title : ("专题 " + secId);
     var list = c3.papers.filter(function (p) { return String(p.sectionId) === String(secId); }).map(curatedPaperToItem);
-    return { path: rawPath, items: list, hasMore: false };
+    return {
+      path: rawPath,
+      title: secObj ? (secObj.id + ". " + secObj.title) : secLabel,
+      subtitle: secObj ? secObj.fullTitle : "",
+      breadcrumbs: [
+        rootCrumb,
+        { label: "必读合集专题", path: "curated:sections" },
+        { label: secLabel, path: rawPath }
+      ],
+      items: list,
+      hasMore: false
+    };
   }
 
   if (rawPath === "oa:fields") {
     return {
       path: rawPath,
+      title: "各行各业 · 14 大行业高被引经典",
+      subtitle: "来自 OpenAlex 的跨学科高被引开放获取 PDF 论文。",
+      breadcrumbs: [rootCrumb, { label: "各行业经典", path: "oa:fields" }],
       items: OPENALEX_FIELDS.map(function (f) {
         return {
           id: "oa-field:" + f.id,
           name: f.name,
           isFolder: true,
           path: "oa-field:" + f.id,
-          author: f.desc,
+          summary: f.desc,
           supported: true
         };
       }),
@@ -662,19 +786,35 @@ function catalogList(ctx, input) {
 
   if (rawPath.indexOf("oa-field:") === 0) {
     var fid = rawPath.slice("oa-field:".length);
-    return { path: rawPath, items: fetchOpenAlexField(fid, settings), hasMore: false };
+    var fieldObj = findById(OPENALEX_FIELDS, fid);
+    var fLabel = fieldObj ? fieldObj.name : "行业高被引";
+    return {
+      path: rawPath,
+      title: fLabel,
+      subtitle: fieldObj ? fieldObj.desc : "",
+      breadcrumbs: [
+        rootCrumb,
+        { label: "各行业经典", path: "oa:fields" },
+        { label: fLabel, path: rawPath }
+      ],
+      items: fetchOpenAlexField(fid, settings),
+      hasMore: false
+    };
   }
 
   if (rawPath === "arxiv:cats") {
     return {
       path: rawPath,
+      title: "实时前沿 · arXiv 学科最新论文",
+      subtitle: "按学科分类实时追踪最新提交的预印本论文。",
+      breadcrumbs: [rootCrumb, { label: "arXiv 学科", path: "arxiv:cats" }],
       items: ARXIV_CATEGORIES.map(function (c) {
         return {
           id: "cat:" + c.id,
           name: c.name,
           isFolder: true,
           path: "cat:" + c.id,
-          author: c.desc,
+          summary: c.desc,
           supported: true
         };
       }),
@@ -684,7 +824,20 @@ function catalogList(ctx, input) {
 
   if (rawPath.indexOf("cat:") === 0) {
     var catId = rawPath.slice(4);
-    return { path: rawPath, items: fetchArxivCategory(catId, settings), hasMore: false };
+    var catObj = findById(ARXIV_CATEGORIES, catId);
+    var cLabel = catObj ? catObj.name : catId;
+    return {
+      path: rawPath,
+      title: cLabel,
+      subtitle: catObj ? catObj.desc : "",
+      breadcrumbs: [
+        rootCrumb,
+        { label: "arXiv 学科", path: "arxiv:cats" },
+        { label: cLabel, path: rawPath }
+      ],
+      items: fetchArxivCategory(catId, settings),
+      hasMore: false
+    };
   }
 
   return catalogList(ctx, { path: "/" });
