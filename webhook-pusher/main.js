@@ -1,4 +1,4 @@
-// Community sip-plugin/v2 exporter: 飞书 / Webhook 一键推送
+// Community sip-plugin/v2 exporter: Webhook 推送
 // Author: 林砚舟 (linyan-dev) · MIT License
 // Runs inside Sip's isolated Boa JS sandbox. Zero third-party relays.
 
@@ -14,10 +14,50 @@ var PLATFORM_LABELS = {
 
 var MAX_BODY_CHARS = 1200;
 var MAX_BATCH_ITEMS = 30;
+var MAX_FEISHU_BATCH_ITEMS = 10;
+var MAX_FEISHU_BATCH_CHARS = 5600;
 var MAX_WECOM_BYTES = 3800;
 
 function trim(val) {
   return String(val == null ? "" : val).trim();
+}
+
+function stripColorTag(note) {
+  return trim(note).replace(/^\s*\[color:[^\]]+\]\s*/i, "");
+}
+
+function cleanText(raw) {
+  var s = String(raw == null ? "" : raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  var lines = s.split("\n");
+  var cleaned = [];
+  for (var i = 0; i < lines.length; i++) {
+    cleaned.push(lines[i].replace(/\s+$/g, ""));
+  }
+  return cleaned.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function escapeMdLinkText(str) {
+  return String(str == null ? "" : str)
+    .replace(/\\/g, "\\\\")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/\r?\n/g, " ");
+}
+
+function greyLines(text) {
+  var cleaned = cleanText(text);
+  if (!cleaned) return "";
+  var parts = cleaned.split("\n");
+  var out = [];
+  for (var i = 0; i < parts.length; i++) {
+    var line = parts[i].trim();
+    if (line) {
+      out.push("<font color='grey'>" + line + "</font>");
+    } else if (out.length > 0 && out[out.length - 1] !== "") {
+      out.push("");
+    }
+  }
+  return out.join("\n");
 }
 
 function getWebhookUrl(ctx) {
@@ -116,13 +156,17 @@ function safeHttpUrl(raw) {
   return /^https?:\/\//i.test(u) ? u : "";
 }
 
-function buildTitle(item, settings) {
-  var base = trim(item && item.title) || "Sip · 细品阅读摘录";
+function applyPrefix(base, settings) {
+  var cleanBase = trim(base) || "Sip · 细品阅读摘录";
   var prefix = trim(settings && settings.keywordPrefix);
-  if (prefix && base.indexOf(prefix) === -1) {
-    return prefix + " · " + base;
+  if (prefix && cleanBase.indexOf(prefix) === -1) {
+    return prefix + " · " + cleanBase;
   }
-  return base;
+  return cleanBase;
+}
+
+function buildTitle(item, settings) {
+  return applyPrefix(item && item.title, settings);
 }
 
 function formatTags(tags, prefix, fallbackTag) {
@@ -146,11 +190,275 @@ function formatTags(tags, prefix, fallbackTag) {
   return out;
 }
 
+function formatPlainTags(tags, limit) {
+  var out = [];
+  var seen = {};
+  if (!Array.isArray(tags)) return "";
+  for (var i = 0; i < tags.length && out.length < (limit || 4); i++) {
+    var clean = trim(tags[i]).replace(/^#+/, "");
+    if (!clean) continue;
+    var key = clean.toLowerCase();
+    if (seen[key]) continue;
+    seen[key] = true;
+    out.push("#" + clean);
+  }
+  return out.join(" ");
+}
+
 function buildQuoteBlock(text) {
-  return String(text || "")
-    .split(/\r?\n/)
-    .map(function (line) { return "> " + line; })
-    .join("\n");
+  var cleaned = cleanText(text);
+  if (!cleaned) return "";
+  var lines = cleaned.split("\n");
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (line) {
+      out.push("> " + line);
+    }
+  }
+  return out.join("\n");
+}
+
+function padTwo(n) {
+  return n < 10 ? "0" + n : String(n);
+}
+
+function formatHighlightHeader(num, hl) {
+  var title = trim(hl && hl.title);
+  var url = safeHttpUrl(hl && hl.url);
+  var label = num ? "**" + num + "**  " : "";
+  if (title && url) {
+    return label + "[" + escapeMdLinkText(truncateChars(title, 60)) + "](" + url + ")";
+  }
+  if (title) {
+    return label + "<font color='grey'>" + truncateChars(title, 60) + "</font>";
+  }
+  if (url) {
+    return label + "[查看原文](" + url + ")";
+  }
+  return num ? "**" + num + "**" : "";
+}
+
+function formatPlainHighlightHeader(hl) {
+  var title = trim(hl && hl.title);
+  var url = safeHttpUrl(hl && hl.url);
+  if (title && url) return "**[" + escapeMdLinkText(truncateChars(title, 60)) + "](" + url + ")**";
+  if (title) return "**" + truncateChars(title, 60) + "**";
+  if (url) return "[查看原文](" + url + ")";
+  return "";
+}
+
+function formatFeishuHighlightBlock(hl, index, maxOrig, maxZh, maxNote) {
+  var lines = [];
+  var header = formatHighlightHeader(index != null ? padTwo(index + 1) : "", hl);
+  if (header) lines.push(header);
+  var orig = cleanText(hl && hl.quoteOrig);
+  var zh = cleanText(hl && hl.quoteZh);
+  var note = cleanText(stripColorTag(hl && hl.note));
+  if (orig) lines.push(truncateChars(orig, maxOrig || 360));
+  if (zh) lines.push(greyLines(truncateChars(zh, maxZh || 280)));
+  if (note) lines.push("**批注**：" + truncateChars(note, maxNote || 240));
+  return lines.join("\n\n").trim();
+}
+
+function buildFeishuButton(url) {
+  return {
+    tag: "button",
+    text: { tag: "plain_text", content: "查看原文" },
+    type: "default",
+    size: "small",
+    behaviors: [{ type: "open_url", default_url: url }],
+  };
+}
+
+function buildFeishuFooter(text) {
+  return {
+    tag: "markdown",
+    text_size: "notation",
+    content: "<font color='grey'>" + text + "</font>",
+  };
+}
+
+function buildFeishuCardPayload(item, settings) {
+  var kind = trim(item && item.kind) || "article";
+  var url = safeHttpUrl(item && item.url);
+  var author = trim(item && item.author);
+  var tagsText = formatPlainTags(item && item.tags, 4);
+  var includeBody = Boolean(settings && settings.includeBody);
+
+  // Case 1: Batch highlights
+  if (kind === "highlights_batch") {
+    var list = Array.isArray(item && item.highlights) ? item.highlights : [];
+    var total = Number(item && item.totalCount) || list.length;
+    var dateStr = trim(item && item.date) || new Date().toISOString().slice(0, 10);
+    var batchElements = [];
+    var shown = 0;
+    var usedChars = 0;
+
+    for (var i = 0; i < list.length && shown < MAX_FEISHU_BATCH_ITEMS; i++) {
+      var block = formatFeishuHighlightBlock(list[i], i, 360, 280, 240);
+      if (!block) continue;
+      if (shown > 0 && usedChars + block.length > MAX_FEISHU_BATCH_CHARS) {
+        break;
+      }
+      if (shown > 0) {
+        batchElements.push({ tag: "hr" });
+      }
+      batchElements.push({ tag: "markdown", content: block });
+      usedChars += block.length;
+      shown += 1;
+    }
+
+    if (batchElements.length === 0) {
+      batchElements.push({ tag: "markdown", content: "<font color='grey'>暂无可推送的划线内容。</font>" });
+    }
+
+    batchElements.push({ tag: "hr" });
+    batchElements.push(
+      buildFeishuFooter(
+        shown < total
+          ? "已展示最新 " + shown + " 条（共 " + total + " 条），单条划线可在知识本卡片中单独推送 · 来自 Sip · 细品"
+          : "来自 Sip · 细品"
+      )
+    );
+
+    return {
+      msg_type: "interactive",
+      card: {
+        schema: "2.0",
+        config: { wide_screen_mode: true },
+        header: {
+          template: "orange",
+          title: { tag: "plain_text", content: truncateChars(applyPrefix("Sip 划线精选", settings), 100) },
+          subtitle: { tag: "plain_text", content: "共 " + total + " 条 · " + dateStr },
+        },
+        body: { elements: batchElements },
+      },
+    };
+  }
+
+  // Case 2: Single highlight
+  if (kind === "highlight") {
+    var hlTitle = applyPrefix(trim(item && item.title) || "Sip 摘录", settings);
+    var hlSubParts = [];
+    if (author) hlSubParts.push(author);
+    if (tagsText) hlSubParts.push(tagsText);
+    var hlSubtitle = hlSubParts.join(" · ") || "来自 Sip · 细品";
+
+    var hlElements = [];
+    var quoteParts = [];
+    var qOrig = cleanText(item && item.quoteOrig);
+    var qZh = cleanText(item && item.quoteZh);
+    var hlNote = cleanText(stripColorTag(item && item.note));
+    if (qOrig) quoteParts.push(truncateChars(qOrig, 1800));
+    if (qZh) quoteParts.push(greyLines(truncateChars(qZh, 1400)));
+    if (quoteParts.length > 0) {
+      hlElements.push({ tag: "markdown", content: quoteParts.join("\n\n") });
+    }
+    if (hlNote) {
+      if (hlElements.length > 0) hlElements.push({ tag: "hr" });
+      hlElements.push({ tag: "markdown", content: "**批注**\n" + truncateChars(hlNote, 1200) });
+    }
+    if (hlElements.length === 0) {
+      hlElements.push({ tag: "markdown", content: "来自 Sip · 细品的一条阅读摘录。" });
+    }
+    if (url) {
+      hlElements.push(buildFeishuButton(url));
+    }
+    hlElements.push({ tag: "hr" });
+    hlElements.push(buildFeishuFooter("来自 Sip · 细品"));
+
+    return {
+      msg_type: "interactive",
+      card: {
+        schema: "2.0",
+        config: { wide_screen_mode: true },
+        header: {
+          template: "orange",
+          title: { tag: "plain_text", content: truncateChars(hlTitle, 100) },
+          subtitle: { tag: "plain_text", content: truncateChars(hlSubtitle, 100) },
+        },
+        body: { elements: hlElements },
+      },
+    };
+  }
+
+  // Case 3: Article / book_notes / test / other
+  var title = buildTitle(item, settings);
+  var hList = Array.isArray(item && item.highlights) ? item.highlights : [];
+  var subParts = [];
+  if (author) subParts.push(author);
+  if (hList.length > 0) subParts.push(hList.length + " 条划线");
+  if (tagsText && subParts.length < 2) subParts.push(tagsText);
+  var subtitle = subParts.join(" · ") || "来自 Sip · 细品";
+
+  var elements = [];
+  var leadParts = [];
+  var itemOrig = cleanText(item && item.quoteOrig);
+  var itemZh = cleanText(item && item.quoteZh);
+  var itemNote = cleanText(stripColorTag(item && item.note));
+  if (itemOrig) leadParts.push(truncateChars(itemOrig, 1500));
+  if (itemZh) leadParts.push(greyLines(truncateChars(itemZh, 1200)));
+  if (itemNote) {
+    leadParts.push(kind === "test" ? itemNote : "**批注**\n" + truncateChars(itemNote, 1000));
+  }
+  if (leadParts.length > 0) {
+    elements.push({ tag: "markdown", content: leadParts.join("\n\n") });
+  }
+
+  if (hList.length > 0) {
+    var shownH = 0;
+    var usedH = 0;
+    for (var j = 0; j < hList.length && shownH < MAX_FEISHU_BATCH_ITEMS; j++) {
+      var hBlock = formatFeishuHighlightBlock(hList[j], j, 360, 280, 240);
+      if (!hBlock) continue;
+      if (shownH > 0 && usedH + hBlock.length > MAX_FEISHU_BATCH_CHARS) {
+        break;
+      }
+      if (elements.length > 0) elements.push({ tag: "hr" });
+      elements.push({ tag: "markdown", content: hBlock });
+      usedH += hBlock.length;
+      shownH += 1;
+    }
+    if (shownH < hList.length) {
+      elements.push({
+        tag: "markdown",
+        content: "<font color='grey'>其余 " + (hList.length - shownH) + " 条未展开，可在知识本卡片中单独推送。</font>",
+      });
+    }
+  }
+
+  if (includeBody && item && item.markdown) {
+    if (elements.length > 0) elements.push({ tag: "hr" });
+    elements.push({
+      tag: "markdown",
+      content: "**正文节选**\n\n" + cleanText(truncateChars(item.markdown, MAX_BODY_CHARS)),
+    });
+  }
+
+  if (elements.length === 0) {
+    elements.push({ tag: "markdown", content: "来自 Sip · 细品的一条阅读内容。" });
+  }
+
+  if (url) {
+    elements.push(buildFeishuButton(url));
+  }
+  elements.push({ tag: "hr" });
+  elements.push(buildFeishuFooter("来自 Sip · 细品"));
+
+  return {
+    msg_type: "interactive",
+    card: {
+      schema: "2.0",
+      config: { wide_screen_mode: true },
+      header: {
+        template: "orange",
+        title: { tag: "plain_text", content: truncateChars(title, 100) },
+        subtitle: { tag: "plain_text", content: truncateChars(subtitle, 100) },
+      },
+      body: { elements: elements },
+    },
+  };
 }
 
 function buildMarkdownSections(item, settings, includeTitle) {
@@ -170,15 +478,12 @@ function buildMarkdownSections(item, settings, includeTitle) {
     lines.push(meta.join(" · "));
   }
 
-  if (item && item.quoteOrig) {
-    lines.push(buildQuoteBlock(item.quoteOrig));
-  }
-  if (item && item.quoteZh) {
-    lines.push(buildQuoteBlock(item.quoteZh));
-  }
-  if (item && item.note) {
-    lines.push("**批注**\n" + trim(item.note));
-  }
+  var qOrig = buildQuoteBlock(item && item.quoteOrig);
+  var qZh = buildQuoteBlock(item && item.quoteZh);
+  var note = cleanText(stripColorTag(item && item.note));
+  if (qOrig) lines.push(qOrig);
+  if (qZh) lines.push(qZh);
+  if (note) lines.push("**批注**\n" + note);
 
   if (item && Array.isArray(item.highlights) && item.highlights.length > 0) {
     var hLimit = Math.min(item.highlights.length, MAX_BATCH_ITEMS);
@@ -186,13 +491,18 @@ function buildMarkdownSections(item, settings, includeTitle) {
     for (var i = 0; i < hLimit; i++) {
       var hl = item.highlights[i] || {};
       var piece = [];
-      if (hl.quoteOrig) piece.push(buildQuoteBlock(trim(hl.quoteOrig)));
-      if (hl.quoteZh) piece.push(buildQuoteBlock(trim(hl.quoteZh)));
-      if (hl.note) piece.push(trim(hl.note));
+      var hlHead = formatPlainHighlightHeader(hl);
+      if (hlHead) piece.push(hlHead);
+      var hOrig = buildQuoteBlock(hl.quoteOrig);
+      var hZh = buildQuoteBlock(hl.quoteZh);
+      var hNote = cleanText(stripColorTag(hl.note));
+      if (hOrig) piece.push(hOrig);
+      if (hZh) piece.push(hZh);
+      if (hNote) piece.push("**批注**：" + hNote);
       if (piece.length > 0) hLines.push(piece.join("\n"));
     }
     if (hLines.length > 0) {
-      lines.push("**划线与笔记（" + hLines.length + "）**\n\n" + hLines.join("\n\n"));
+      lines.push("**划线与笔记（" + hLines.length + "）**\n\n" + hLines.join("\n\n---\n\n"));
     }
     if (item.highlights.length > MAX_BATCH_ITEMS) {
       lines.push("_其余 " + (item.highlights.length - MAX_BATCH_ITEMS) + " 条未展开，避免单条消息过长。_");
@@ -200,7 +510,7 @@ function buildMarkdownSections(item, settings, includeTitle) {
   }
 
   if (includeBody && item && item.markdown) {
-    lines.push("**正文节选**\n" + truncateChars(item.markdown, MAX_BODY_CHARS));
+    lines.push("**正文节选**\n" + cleanText(truncateChars(item.markdown, MAX_BODY_CHARS)));
   }
 
   if (url && includeTitle) {
@@ -218,19 +528,29 @@ function buildFlomoText(item, settings) {
   if (tags.length > 0) lines.push(tags.join(" "));
   var title = trim(item && item.title);
   if (title) lines.push(title);
-  if (item && item.quoteOrig) lines.push(buildQuoteBlock(item.quoteOrig));
-  if (item && item.quoteZh) lines.push(buildQuoteBlock(item.quoteZh));
-  if (item && item.note) lines.push(trim(item.note));
+  var qOrig = buildQuoteBlock(item && item.quoteOrig);
+  var qZh = buildQuoteBlock(item && item.quoteZh);
+  var note = cleanText(stripColorTag(item && item.note));
+  if (qOrig) lines.push(qOrig);
+  if (qZh) lines.push(qZh);
+  if (note) lines.push(note);
   if (item && Array.isArray(item.highlights) && item.highlights.length > 0) {
     for (var i = 0; i < item.highlights.length && i < MAX_BATCH_ITEMS; i++) {
       var hl = item.highlights[i] || {};
-      if (hl.quoteOrig) lines.push(buildQuoteBlock(trim(hl.quoteOrig)));
-      if (hl.quoteZh) lines.push(buildQuoteBlock(trim(hl.quoteZh)));
-      if (hl.note) lines.push(trim(hl.note));
+      var hlTitle = trim(hl.title);
+      if (hlTitle) lines.push(hlTitle);
+      var hOrig = buildQuoteBlock(hl.quoteOrig);
+      var hZh = buildQuoteBlock(hl.quoteZh);
+      var hNote = cleanText(stripColorTag(hl.note));
+      if (hOrig) lines.push(hOrig);
+      if (hZh) lines.push(hZh);
+      if (hNote) lines.push(hNote);
+      var hUrl = safeHttpUrl(hl.url);
+      if (hUrl) lines.push("来源：" + hUrl);
     }
   }
   if (settings && settings.includeBody && item && item.markdown) {
-    lines.push(truncateChars(item.markdown, MAX_BODY_CHARS));
+    lines.push(cleanText(truncateChars(item.markdown, MAX_BODY_CHARS)));
   }
   var url = safeHttpUrl(item && item.url);
   if (url) lines.push("来源：" + url);
@@ -242,44 +562,7 @@ function buildPayload(platform, item, settings) {
   var url = safeHttpUrl(item && item.url);
 
   if (platform === "feishu") {
-    var bodyMd = buildMarkdownSections(item, settings, false);
-    var elements = [
-      {
-        tag: "div",
-        text: {
-          tag: "lark_md",
-          content: truncateChars(bodyMd, 3500),
-        },
-      },
-    ];
-    if (url) {
-      elements.push({
-        tag: "action",
-        actions: [
-          {
-            tag: "button",
-            text: { tag: "plain_text", content: "查看原文" },
-            type: "default",
-            url: url,
-          },
-        ],
-      });
-    }
-    elements.push({
-      tag: "note",
-      elements: [{ tag: "plain_text", content: "来自 Sip · 细品" }],
-    });
-    return {
-      msg_type: "interactive",
-      card: {
-        config: { wide_screen_mode: true },
-        header: {
-          template: "orange",
-          title: { tag: "plain_text", content: truncateChars(title, 120) },
-        },
-        elements: elements,
-      },
-    };
+    return buildFeishuCardPayload(item, settings);
   }
 
   if (platform === "wecom") {
@@ -343,11 +626,11 @@ function buildPayload(platform, item, settings) {
     url: url,
     author: trim(item && item.author) || "",
     tags: Array.isArray(item && item.tags) ? item.tags : [],
-    quoteOrig: trim(item && item.quoteOrig) || "",
-    quoteZh: trim(item && item.quoteZh) || "",
-    note: trim(item && item.note) || "",
+    quoteOrig: cleanText(item && item.quoteOrig),
+    quoteZh: cleanText(item && item.quoteZh),
+    note: cleanText(stripColorTag(item && item.note)),
     highlights: Array.isArray(item && item.highlights) ? item.highlights : [],
-    markdown: settings && settings.includeBody ? truncateChars(item && item.markdown, MAX_BODY_CHARS) : "",
+    markdown: settings && settings.includeBody ? cleanText(truncateChars(item && item.markdown, MAX_BODY_CHARS)) : "",
     text: buildMarkdownSections(item, settings, true),
     sentAt: new Date().toISOString(),
   };
@@ -411,7 +694,7 @@ function testConnection(ctx) {
   var item = {
     kind: "test",
     title: "Sip · 细品 Webhook 连接测试成功",
-    note: "连接正常。之后在文章右上角「更多」、知识本「导出」、电子书「更多」或插件页即可一键推送。",
+    note: "连接正常。之后可在文章、单条划线、知识本或电子书中一键推送。",
     tags: ["Sip"],
   };
   var platform = postWebhook(ctx, item);
@@ -440,26 +723,40 @@ function exportBatch(ctx, payload) {
   if (items.length === 0) {
     return { ok: true, count: 0, message: "没有可推送的划线" };
   }
+  var url = getWebhookUrl(ctx);
+  var platform = detectPlatform(url, ctx && ctx.settings && ctx.settings.platform);
   var slice = items.slice(0, MAX_BATCH_ITEMS);
+  var dateStr = new Date().toISOString().slice(0, 10);
   var combined = {
     kind: "highlights_batch",
-    title: "Sip 划线精选（" + slice.length + " 条） · " + new Date().toISOString().slice(0, 10),
+    title: "Sip 划线精选（" + items.length + " 条） · " + dateStr,
+    date: dateStr,
+    totalCount: items.length,
     tags: ["Sip", "划线"],
     highlights: slice.map(function (it) {
       return {
-        quoteOrig: it.quoteOrig || it.markdown || "",
-        quoteZh: it.quoteZh || "",
-        note: it.note || (it.title ? "来源：" + it.title : ""),
+        title: trim(it && it.title),
+        url: safeHttpUrl(it && it.url),
+        author: trim(it && it.author),
+        quoteOrig: cleanText((it && (it.quoteOrig || it.markdown)) || ""),
+        quoteZh: cleanText((it && it.quoteZh) || ""),
+        note: cleanText(stripColorTag((it && it.note) || "")),
+        tags: Array.isArray(it && it.tags) ? it.tags : [],
       };
     }),
   };
-  var platform = postWebhook(ctx, combined);
-  var label = PLATFORM_LABELS[platform] || "Webhook";
+  var sentPlatform = postWebhook(ctx, combined);
+  var label = PLATFORM_LABELS[sentPlatform] || "Webhook";
+  var displayCount = sentPlatform === "feishu" ? Math.min(slice.length, MAX_FEISHU_BATCH_ITEMS) : slice.length;
   return {
     ok: true,
-    count: slice.length,
-    platform: platform,
-    message: "已合并推送 " + slice.length + " 条划线到 " + label,
+    count: displayCount,
+    totalCount: items.length,
+    platform: sentPlatform,
+    message:
+      displayCount < items.length
+        ? "已推送最新 " + displayCount + " 条（共 " + items.length + " 条）到 " + label
+        : "已合并推送 " + displayCount + " 条划线到 " + label,
   };
 }
 
