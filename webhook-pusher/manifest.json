@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 2,
+  "id": "webhook-pusher",
+  "name": "飞书 / Webhook 一键推送",
+  "tagline": "粘贴一个链接，把文章、金句与读书笔记一键发到飞书群、企业微信、钉钉、Flomo、Discord 或 n8n。",
+  "description": "零配置自动识别平台：只需粘贴 Webhook 地址，即可把 Sip 里读到的好文章、划线金句与批注以高颜值卡片或笔记形式一键推送给团队群、个人笔记或自动化流。原生适配飞书 / Lark 卡片、企业微信、钉钉、Flomo、Slack、Discord 与通用 JSON（n8n / 飞书自动化 / Zapier）。支持一键测试验通，链接仅加密保存在本机。",
+  "version": "1.0.0",
+  "author": "林砚舟 (linyan-dev)",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/linyan-sip-plugins",
+  "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+  "category": "export",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["exporter"],
+  "exportTargets": ["article", "highlight", "highlights_batch", "book_notes"],
+  "mobileCompatible": true,
+  "tags": ["feishu", "lark", "webhook", "flomo", "wecom", "dingtalk", "slack", "discord", "n8n"],
+  "permissions": {
+    "domains": ["*"],
+    "localNetwork": true,
+    "fs": "none",
+    "secrets": ["webhookUrl"],
+    "dataScopes": ["article", "highlight", "book"]
+  },
+  "settingsSchema": [
+    {
+      "key": "webhookUrl",
+      "label": "Webhook 地址",
+      "description": "粘贴链接即可自动识别平台。飞书获取：飞书群设置 → 群机器人 → 添加自定义机器人 → 复制 Webhook 地址；也支持企业微信、钉钉、Flomo、Slack、Discord、n8n 或飞书自动化 Webhook。",
+      "kind": "secret",
+      "required": true,
+      "placeholder": "https://open.feishu.cn/open-apis/bot/v2/hook/..."
+    },
+    {
+      "key": "platform",
+      "label": "目标平台",
+      "description": "默认按链接自动识别；若使用自定义反代域名可手动指定。",
+      "kind": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "自动识别（推荐）" },
+        { "value": "feishu", "label": "飞书 / Lark 群机器人（卡片）" },
+        { "value": "wecom", "label": "企业微信群机器人" },
+        { "value": "dingtalk", "label": "钉钉群机器人" },
+        { "value": "flomo", "label": "Flomo 浮墨笔记" },
+        { "value": "slack", "label": "Slack Incoming Webhook" },
+        { "value": "discord", "label": "Discord Webhook" },
+        { "value": "generic", "label": "通用 JSON（n8n / 飞书捷径 / Zapier / 自建）" }
+      ]
+    },
+    {
+      "key": "keywordPrefix",
+      "label": "关键词 / 标签前缀（可选）",
+      "description": "飞书或钉钉若开启了「自定义关键词」安全设置，填入对应词即可通过校验；发往 Flomo 时会自动作为 #标签（默认 #Sip）。",
+      "kind": "string",
+      "default": "",
+      "placeholder": "例如：细品 或 #Sip"
+    },
+    {
+      "key": "includeBody",
+      "label": "文章附带正文节选",
+      "description": "关闭时只发标题、原文链接与划线批注（更清爽）；开启后附带前 1200 字正文。",
+      "kind": "boolean",
+      "default": false
+    }
+  ]
+}
