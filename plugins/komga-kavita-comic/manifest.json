@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 2,
+  "protocolVersion": "2.2",
+  "id": "komga-kavita-comic",
+  "name": "Komga / Kavita 私有漫画库",
+  "tagline": "直连自建 Komga 或 Kavita 漫画服务器，安全代理私有封面与章节原图。",
+  "description": "社区独立插件（非官方）：接入你自建的 Komga 或 Kavita 私有漫画/电子书服务器。支持浏览、搜索、查看系列与章节列表，并通过 Sip 票据代理安全加载带鉴权头的私有封面与原图。支持 API Key 与账号密码登录，兼容局域网 NAS 地址。",
+  "version": "1.0.0",
+  "author": "林砚舟 (linyan-dev)",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/linyan-sip-plugins/tree/main/plugins/komga-kavita-comic",
+  "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+  "category": "comic",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["comic"],
+  "mobileCompatible": true,
+  "tags": ["komga", "kavita", "comic", "manga", "self-hosted", "nas"],
+  "permissions": {
+    "domains": ["*"],
+    "localNetwork": true,
+    "fs": "none",
+    "secrets": ["password", "apiKey"],
+    "dataScopes": []
+  },
+  "settingsSchema": [
+    {
+      "key": "serverType",
+      "label": "服务器类型",
+      "description": "选择你自建的服务端类型。",
+      "kind": "select",
+      "required": true,
+      "default": "komga",
+      "options": [
+        { "value": "komga", "label": "Komga" },
+        { "value": "kavita", "label": "Kavita" }
+      ]
+    },
+    {
+      "key": "serverUrl",
+      "label": "服务器地址",
+      "description": "例如 http://192.168.1.10:25600 或 https://comic.example.com（无需末尾斜杠）。",
+      "kind": "url",
+      "required": true,
+      "placeholder": "http://192.168.1.10:25600"
+    },
+    {
+      "key": "username",
+      "label": "用户名",
+      "description": "使用账号密码登录时填写；使用 API Key 时可留空。",
+      "kind": "string",
+      "required": false,
+      "placeholder": "登录用户名"
+    },
+    {
+      "key": "password",
+      "label": "密码",
+      "description": "仅加密保存在本机，用于 Basic Auth 或 Kavita 登录。",
+      "kind": "secret",
+      "required": false,
+      "placeholder": "登录密码"
+    },
+    {
+      "key": "apiKey",
+      "label": "API Key / Auth Key",
+      "description": "推荐优先使用：Komga 填 X-API-Key，Kavita 填用户设置中的 Auth Key。仅加密保存在本机。",
+      "kind": "secret",
+      "required": false,
+      "placeholder": "粘贴 API Key"
+    }
+  ]
+}

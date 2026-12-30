@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "protocolVersion": "2.2",
+  "id": "open-manga-atlas",
+  "name": "MangaDex 开放漫画图谱",
+  "tagline": "接入 MangaDex 公共开放目录，支持多语言章节与省流量模式。",
+  "description": "社区独立插件（非官方）：通过 MangaDex 官方公开 API（api.mangadex.org）浏览热门与最新更新漫画、检索元数据并按语言偏好加载章节。封面来自 uploads.mangadex.org，正文页通过 MangaDex@Home 节点（*.mangadex.network）动态获取，默认仅包含 safe 与 suggestive 分级。",
+  "version": "1.0.0",
+  "author": "林砚舟 (linyan-dev)",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/linyan-sip-plugins/tree/main/plugins/open-manga-atlas",
+  "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+  "category": "comic",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["comic"],
+  "mobileCompatible": true,
+  "tags": ["mangadex", "manga", "comic", "open-api", "multilingual"],
+  "permissions": {
+    "domains": ["api.mangadex.org", "uploads.mangadex.org", "*.mangadex.network"],
+    "localNetwork": false,
+    "fs": "none",
+    "secrets": [],
+    "dataScopes": []
+  },
+  "settingsSchema": [
+    {
+      "key": "language",
+      "label": "首选章节语言",
+      "description": "查看详情与章节时优先展示该语言，若无则依次回退 zh-hk、en、ja。",
+      "kind": "select",
+      "required": false,
+      "default": "zh",
+      "options": [
+        { "value": "zh", "label": "简体中文 (zh)" },
+        { "value": "zh-hk", "label": "繁体中文 (zh-hk)" },
+        { "value": "en", "label": "English (en)" },
+        { "value": "ja", "label": "日本語 (ja)" }
+      ]
+    },
+    {
+      "key": "dataSaver",
+      "label": "省流量压缩图",
+      "description": "开启后使用 MangaDex@Home 的 data-saver 压缩图片，加载更快、更省带宽。",
+      "kind": "boolean",
+      "required": false,
+      "default": false
+    },
+    {
+      "key": "contentRating",
+      "label": "内容分级",
+      "description": "默认包含 safe 与 suggestive。",
+      "kind": "select",
+      "required": false,
+      "default": "safe-suggestive",
+      "options": [
+        { "value": "safe-suggestive", "label": "Safe + Suggestive（默认）" },
+        { "value": "safe", "label": "仅 Safe" }
+      ]
+    }
+  ]
+}
