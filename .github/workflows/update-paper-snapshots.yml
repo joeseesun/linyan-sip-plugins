@@ -1,0 +1,63 @@
+name: Update Paper Snapshots
+
+on:
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      refresh_classics:
+        description: "Force refresh all 14 OpenAlex high-citation fields"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-snapshots:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Fetch existing snapshots branch cache
+        run: |
+          if git ls-remote --exit-code --heads origin snapshots >/dev/null 2>&1; then
+            git fetch origin snapshots --depth=1
+            git worktree add _prev_snapshots origin/snapshots
+          else
+            mkdir -p _prev_snapshots/papers
+          fi
+
+      - name: Build pre-translated paper snapshots
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          EXTRA=""
+          if [ "${{ github.event.inputs.refresh_classics }}" = "true" ] || [ "$(date -u +%u)" = "7" ]; then
+            EXTRA="--refresh-classics"
+          fi
+          node scripts/build-paper-snapshots.mjs --out-dir _out/papers --cache-dir _prev_snapshots/papers $EXTRA
+
+      - name: Publish to snapshots branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TMPDIR=$(mktemp -d)
+          cp -R _out/papers "$TMPDIR/papers"
+          git worktree remove --force _prev_snapshots 2>/dev/null || true
+          git checkout --orphan _snap_tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          mv "$TMPDIR/papers" ./papers
+          rm -rf "$TMPDIR"
+          git add papers
+          git commit -m "chore(snapshots): update paper snapshots $(date -u +%Y-%m-%d)"
+          git push --force origin _snap_tmp:snapshots
