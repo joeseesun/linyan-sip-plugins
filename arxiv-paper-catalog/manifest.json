@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 2,
+  "id": "arxiv-paper-catalog",
+  "name": "全学科经典与前沿论文库",
+  "tagline": "每日 AI 论文热榜 + 120+ 篇 AI 必读经典 + 14 大行业高被引论文 + 全学科中英文检索，自带双语标题与中文简介，一键下载 PDF 到 Sip 书架。",
+  "description": "社区独立插件（非官方）：零配置集成四大开放学术源——① HuggingFace 每日热门 AI 论文榜；② 2025 AI 必读 122 篇经典合集（含星级、中文一句话介绍与推荐理由）；③ OpenAlex 14 大行业高被引开放论文榜（计算机、经济金融、商管、心理学、医学、生物、神经科学、物理、数学、工程、能源、材料、社科、人文）；④ arXiv 实时学科与任意中英文关键词跨学科搜论文。默认启用 Google 免费翻译生成双语标题与中文简介，点击「导入书架」自动下载真实 PDF 到本机 Sip 书架，配合划线、双语对照与 AI 伴读使用。",
+  "version": "1.0.0",
+  "author": "林砚舟 (linyan-dev)",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/linyan-sip-plugins",
+  "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+  "category": "catalog",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["catalog"],
+  "mobileCompatible": true,
+  "tags": ["arxiv", "openalex", "papers", "pdf", "ai", "research", "academic", "bilingual"],
+  "permissions": {
+    "domains": ["*"],
+    "localNetwork": false,
+    "fs": "none",
+    "secrets": [],
+    "dataScopes": []
+  },
+  "settingsSchema": [
+    {
+      "key": "bilingualTitles",
+      "label": "自动双语标题与中文介绍",
+      "description": "浏览或搜索英文论文时，使用 Google 免费翻译生成双语标题与中文一句话简介；经典 AI 合集自带精选中文介绍。翻译失败时自动回退英文原文。",
+      "kind": "boolean",
+      "default": true
+    },
+    {
+      "key": "defaultView",
+      "label": "默认打开页面",
+      "description": "打开插件浏览器时的默认入口。",
+      "kind": "select",
+      "default": "",
+      "options": [
+        { "value": "", "label": "全部精选导航（推荐）" },
+        { "value": "hf:daily", "label": "今日前沿 · HuggingFace AI 热榜" },
+        { "value": "curated:five-star", "label": "AI 必读 · 5星核心经典" },
+        { "value": "curated:sections", "label": "AI 必读 · 10 大专题合集" },
+        { "value": "oa:fields", "label": "各行各业 · 14 大行业高被引榜" },
+        { "value": "cat:cs.AI", "label": "arXiv 人工智能最新" }
+      ]
+    },
+    {
+      "key": "maxResults",
+      "label": "单页返回数量",
+      "description": "每次浏览或搜索最多拉取多少篇论文。",
+      "kind": "select",
+      "default": "20",
+      "options": [
+        { "value": "15", "label": "15 篇" },
+        { "value": "20", "label": "20 篇" },
+        { "value": "30", "label": "30 篇" }
+      ]
+    }
+  ]
+}
